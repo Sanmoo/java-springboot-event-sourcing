@@ -81,16 +81,7 @@ public class CreditAccountSummaryProjector {
                     s.authorizations(), s.projectedVersion() + 1, lastEventId, changed.occurredAt());
         }
         if (event instanceof PurchaseAuthorized auth) {
-            BigDecimal amount = auth.amount().amount();
-            BigDecimal newAuthorized = new BigDecimal(s.authorizedAmount()).add(amount);
-            BigDecimal newAvailable = new BigDecimal(s.availableLimit()).subtract(amount);
-            List<CreditAccountSummary.AuthorizationSummary> auths = new ArrayList<>(s.authorizations());
-            auths.add(new CreditAccountSummary.AuthorizationSummary(
-                    auth.authorizationId().value(), auth.amount().amount().toPlainString(), "OPEN", auth.merchantName()));
-            return new CreditAccountSummary(
-                    s.creditAccountId(), s.opened(), s.status(), s.creditLimit(),
-                    s.outstandingBalance(), newAuthorized.toPlainString(), newAvailable.toPlainString(),
-                    auths, s.projectedVersion() + 1, lastEventId, auth.occurredAt());
+            return applyAuthorized(s, auth, lastEventId);
         }
         if (event instanceof PurchaseCapturedV1 captured) {
             BigDecimal amount = new BigDecimal(s.authorizations().stream()
@@ -102,30 +93,51 @@ public class CreditAccountSummaryProjector {
             return applyCaptured(s, captured.authorizationId(), captured.amount().amount(), captured.occurredAt(), lastEventId);
         }
         if (event instanceof PurchaseAuthorizationReleased released) {
-            List<CreditAccountSummary.AuthorizationSummary> updated = s.authorizations().stream()
-                    .map(a -> a.authorizationId().equals(released.authorizationId().value())
-                            ? new CreditAccountSummary.AuthorizationSummary(
-                                    a.authorizationId(), a.amount(), "RELEASED", a.merchantName())
-                            : a)
-                    .toList();
-            BigDecimal releasedAmount = released.amount().amount();
-            BigDecimal newAuthorized = new BigDecimal(s.authorizedAmount()).subtract(releasedAmount);
-            BigDecimal newAvailable = new BigDecimal(s.availableLimit()).add(releasedAmount);
-            return new CreditAccountSummary(
-                    s.creditAccountId(), s.opened(), s.status(), s.creditLimit(),
-                    s.outstandingBalance(), newAuthorized.toPlainString(), newAvailable.toPlainString(),
-                    updated, s.projectedVersion() + 1, lastEventId, released.occurredAt());
+            return applyReleased(s, released, lastEventId);
         }
         if (event instanceof PaymentReceived payment) {
-            BigDecimal newOutstanding = new BigDecimal(s.outstandingBalance())
-                    .subtract(payment.amount().amount());
-            BigDecimal limit = s.creditLimit() != null ? new BigDecimal(s.creditLimit()) : BigDecimal.ZERO;
-            BigDecimal newAvailable = limit.subtract(newOutstanding).subtract(new BigDecimal(s.authorizedAmount()));
-            return new CreditAccountSummary(
-                    s.creditAccountId(), s.opened(), s.status(), s.creditLimit(),
-                    newOutstanding.toPlainString(), s.authorizedAmount(), newAvailable.toPlainString(),
-                    s.authorizations(), s.projectedVersion() + 1, lastEventId, payment.occurredAt());
+            return applyPayment(s, payment, lastEventId);
         }
         return s;
+    }
+
+    private CreditAccountSummary applyAuthorized(CreditAccountSummary s, PurchaseAuthorized auth, UUID lastEventId) {
+        BigDecimal amount = auth.amount().amount();
+        BigDecimal newAuthorized = new BigDecimal(s.authorizedAmount()).add(amount);
+        BigDecimal newAvailable = new BigDecimal(s.availableLimit()).subtract(amount);
+        List<CreditAccountSummary.AuthorizationSummary> auths = new ArrayList<>(s.authorizations());
+        auths.add(new CreditAccountSummary.AuthorizationSummary(
+                auth.authorizationId().value(), auth.amount().amount().toPlainString(), "OPEN", auth.merchantName()));
+        return new CreditAccountSummary(
+                s.creditAccountId(), s.opened(), s.status(), s.creditLimit(),
+                s.outstandingBalance(), newAuthorized.toPlainString(), newAvailable.toPlainString(),
+                auths, s.projectedVersion() + 1, lastEventId, auth.occurredAt());
+    }
+
+    private CreditAccountSummary applyReleased(CreditAccountSummary s, PurchaseAuthorizationReleased released, UUID lastEventId) {
+        List<CreditAccountSummary.AuthorizationSummary> updated = s.authorizations().stream()
+                .map(a -> a.authorizationId().equals(released.authorizationId().value())
+                        ? new CreditAccountSummary.AuthorizationSummary(
+                                a.authorizationId(), a.amount(), "RELEASED", a.merchantName())
+                        : a)
+                .toList();
+        BigDecimal releasedAmount = released.amount().amount();
+        BigDecimal newAuthorized = new BigDecimal(s.authorizedAmount()).subtract(releasedAmount);
+        BigDecimal newAvailable = new BigDecimal(s.availableLimit()).add(releasedAmount);
+        return new CreditAccountSummary(
+                s.creditAccountId(), s.opened(), s.status(), s.creditLimit(),
+                s.outstandingBalance(), newAuthorized.toPlainString(), newAvailable.toPlainString(),
+                updated, s.projectedVersion() + 1, lastEventId, released.occurredAt());
+    }
+
+    private CreditAccountSummary applyPayment(CreditAccountSummary s, PaymentReceived payment, UUID lastEventId) {
+        BigDecimal newOutstanding = new BigDecimal(s.outstandingBalance())
+                .subtract(payment.amount().amount());
+        BigDecimal limit = s.creditLimit() != null ? new BigDecimal(s.creditLimit()) : BigDecimal.ZERO;
+        BigDecimal newAvailable = limit.subtract(newOutstanding).subtract(new BigDecimal(s.authorizedAmount()));
+        return new CreditAccountSummary(
+                s.creditAccountId(), s.opened(), s.status(), s.creditLimit(),
+                newOutstanding.toPlainString(), s.authorizedAmount(), newAvailable.toPlainString(),
+                s.authorizations(), s.projectedVersion() + 1, lastEventId, payment.occurredAt());
     }
 }
