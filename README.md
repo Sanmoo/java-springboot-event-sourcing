@@ -89,6 +89,19 @@ Tests require:
 ./gradlew test
 ```
 
+### Java formatting
+
+Java sources are formatted with [Spotless](https://github.com/diffplug/spotless) and Google Java Format (versions pinned in `build.gradle.kts`). The formatting covers the hand-written Java sources of the `main`, `test`, `qualityTest` and `acceptanceTest` source sets; generated code and build outputs (`**/generated/**`, `**/build/**`) are excluded.
+
+```bash
+./gradlew spotlessApply  # Format the Java sources, without running the build
+./gradlew spotlessCheck  # Check the formatting without modifying any file; fails on unformatted sources
+```
+
+`./gradlew build` (and every Java compilation task) applies the formatting before compiling, so **the build can leave modified Java sources in your Git checkout**: review `git diff` before committing. Use `spotlessCheck` wherever sources must not be rewritten (for example in CI).
+
+`scripts/verify-java-formatting` exercises these commands, including a parallel `build`, on a temporary copy of the checkout.
+
 ## Tests
 
 - **Domain tests**: Given-When-Then style, event-sourced aggregate behavior

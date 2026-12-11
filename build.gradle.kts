@@ -11,6 +11,7 @@ plugins {
     pmd
     id("com.github.spotbugs") version "6.5.5"
     id("net.ltgt.errorprone") version "5.1.0"
+    id("com.diffplug.spotless") version "8.12.0"
     id("info.solidsoft.pitest") version "1.19.0"
 }
 
@@ -42,6 +43,30 @@ sourceSets {
             runtimeClasspath += sourceSets.test.get().output
         }
     }
+}
+
+spotless {
+    java {
+        // Only the hand-written sources of the four Java source sets; generated code and build outputs stay out.
+        target(
+            sourceSets["main"].allJava,
+            sourceSets["test"].allJava,
+            sourceSets["qualityTest"].allJava,
+            sourceSets["acceptanceTest"].allJava,
+        )
+        targetExclude("**/generated/**", "**/build/**")
+        googleJavaFormat("2.0.0")
+    }
+}
+
+// The build formats the Java sources before compiling them. spotlessCheck never applies formatting itself;
+// when both run in the same invocation, it checks the result of spotlessJavaApply.
+tasks.withType<JavaCompile>().configureEach {
+    dependsOn("spotlessJavaApply")
+}
+
+tasks.named("spotlessJavaCheck") {
+    mustRunAfter("spotlessJavaApply")
 }
 
 dependencies {

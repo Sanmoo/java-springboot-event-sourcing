@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# Exercises the Java formatting contract through the public Gradle tasks
+# (spotlessCheck, spotlessApply, build and the compile tasks of every Java
+# source set) on a throwaway copy of this checkout, so the developer's own
+# files are never touched.
+#
+# Usage: scripts/verify-java-formatting
+#
+# The `build` scenario excludes the test-running tasks (test, qualityTest,
+# pitest): they need Docker and do not take part in formatting; run
+# `./gradlew build` on the checkout itself for the complete gateway.
+
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+work_dir="$(mktemp -d)"
+trap 'rm -rf "$work_dir"' EXIT
+
+project="$work_dir/project"
+expected_dir="$work_dir/expected"
+mkdir -p "$project" "$expected_dir"
+
+# Copy the tracked and untracked (non-ignored) files of the working tree.
+(cd "$repo_root" && git ls-files -z --cached --others --exclude-standard) \
+	| (cd "$repo_root" && tar --null -T - -cf -) \
+	| (cd "$project" && tar -xf -)
+
+probe_package_dir="com/sanmoo/eventsourcing/formattingprobe"
+
+# Register the generated probe directory as a main source directory of the copy,
+# as code generators do, so the Spotless target really contains it and only the
+# exclusion of generated code keeps it untouched.
+cat >>"$project/build.gradle.kts" <<'EOF'
+
+sourceSets["main"].java.srcDir("build/generated/sources/formattingprobe/java")
+EOF
+source_sets=(main test qualityTest acceptanceTest)
+generated_probe="$project/build/generated/sources/formattingprobe/java/$probe_package_dir/GeneratedFormattingProbe.java"
+
+failures=0
+
+fail() {
+	echo "FAIL: $*" >&2
+	failures=$((failures + 1))
+}
+
+pass() {
+	echo "ok: $*"
+}
+
+class_name() {
+	local source_set="$1"
+	echo "${source_set^}FormattingProbe"
+}
+
+probe_path() {
+	local source_set="$1"
+	echo "$project/src/$source_set/java/$probe_package_dir/$(class_name "$source_set").java"
+}
+
+write_unformatted_probe() {
+	local path="$1" name="$2"
+	mkdir -p "$(dirname "$path")"
+	cat >"$path" <<EOF
+package com.sanmoo.eventsourcing.formattingprobe;
+
+public final class ${name}{
+      public int answer( ){return 42;}
+}
+EOF
+}
+
+# Known-good Google Java Format output for the probe above.
+write_formatted_probe() {
+	local path="$1" name="$2"
+	cat >"$path" <<EOF
+package com.sanmoo.eventsourcing.formattingprobe;
+
+public final class ${name} {
+  public int answer() {
+    return 42;
+  }
+}
+EOF
+}
+
+reset_probes() {
+	local source_set
+	for source_set in "${source_sets[@]}"; do
+		write_unformatted_probe "$(probe_path "$source_set")" "$(class_name "$source_set")"
+		write_formatted_probe "$expected_dir/$source_set.java" "$(class_name "$source_set")"
+	done
+	# Badly indented but otherwise lint-clean, so the build's other checks accept it.
+	mkdir -p "$(dirname "$generated_probe")"
+	cat >"$generated_probe" <<EOF
+package com.sanmoo.eventsourcing.formattingprobe;
+
+public final class GeneratedFormattingProbe {
+      public int answer() {
+            return 42;
+      }
+}
+EOF
+	cp "$generated_probe" "$expected_dir/generated.java"
+}
+
+snapshot_sources() {
+	(cd "$project" && find src build/generated -name '*.java' -type f -print0 2>/dev/null \
+		| sort -z | xargs -0 sha256sum)
+}
+
+gradle() {
+	(cd "$project" && ./gradlew --no-daemon --console=plain "$@") >"$work_dir/gradle.log" 2>&1
+}
+
+show_log() {
+	tail -n 40 "$work_dir/gradle.log" >&2
+}
+
+assert_probes_formatted() {
+	local scenario="$1" source_set
+	for source_set in "${source_sets[@]}"; do
+		if cmp -s "$(probe_path "$source_set")" "$expected_dir/$source_set.java"; then
+			pass "$scenario formats the $source_set source set"
+		else
+			fail "$scenario did not format the $source_set source set"
+			diff -u "$expected_dir/$source_set.java" "$(probe_path "$source_set")" >&2 || true
+		fi
+	done
+	if cmp -s "$generated_probe" "$expected_dir/generated.java"; then
+		pass "$scenario leaves generated code untouched"
+	else
+		fail "$scenario modified generated code"
+	fi
+}
+
+# 1. spotlessCheck fails on unformatted sources and changes nothing.
+reset_probes
+before="$(snapshot_sources)"
+if gradle spotlessCheck; then
+	fail "spotlessCheck succeeded with unformatted sources"
+elif grep -q "format violations" "$work_dir/gradle.log"; then
+	pass "spotlessCheck fails with unformatted sources"
+else
+	fail "spotlessCheck failed for a reason other than format violations"
+	show_log
+fi
+if [[ "$(snapshot_sources)" == "$before" ]]; then
+	pass "spotlessCheck leaves every source unchanged"
+else
+	fail "spotlessCheck modified sources"
+fi
+
+# 2. spotlessApply formats every covered source set, then spotlessCheck passes.
+if gradle spotlessApply; then
+	pass "spotlessApply succeeds"
+else
+	fail "spotlessApply failed"
+	show_log
+fi
+assert_probes_formatted spotlessApply
+if gradle spotlessCheck; then
+	pass "spotlessCheck succeeds after spotlessApply"
+else
+	fail "spotlessCheck failed after spotlessApply"
+	show_log
+fi
+
+# 3. A second spotlessApply produces no change.
+before="$(snapshot_sources)"
+if gradle spotlessApply && [[ "$(snapshot_sources)" == "$before" ]]; then
+	pass "a second spotlessApply changes nothing"
+else
+	fail "a second spotlessApply changed sources or failed"
+fi
+
+# 4. build (in parallel), without a previous spotlessApply, formats before
+#    compiling; the source sets outside the default build are compiled through
+#    their public compile tasks in the same invocation.
+reset_probes
+if gradle build compileQualityTestJava compileAcceptanceTestJava \
+	-x test -x qualityTest -x pitest --parallel; then
+	pass "build with unformatted sources succeeds in parallel"
+else
+	fail "build with unformatted sources failed"
+	show_log
+fi
+assert_probes_formatted build
+
+if ((failures > 0)); then
+	echo "$failures check(s) failed" >&2
+	exit 1
+fi
+echo "All Java formatting checks passed"
